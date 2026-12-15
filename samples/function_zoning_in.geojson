@@ -1,0 +1,46 @@
+{
+  "type": "FeatureCollection",
+  "name": "function_zoning_in",
+  "crs": {
+    "type": "name",
+    "properties": {
+      "name": "urn:ogc:def:crs:EPSG::5561"
+    }
+  },
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "fid": 1,
+        "guid": "{a7e4f2c1-5b8d-4e3a-9c61-2f4b8d10e9a1}",
+        "class": "1001010200",
+        "katotth": "UA80000000000093317",
+        "koatuu": "8000000000",
+        "note": "Існуюча садибна житлова забудова (демонстраційний зразок v1.1)",
+        "strategy": "І. КОМПЛЕКСНА ОЦІНКА ТЕРИТОРІЇ",
+        "plan": null,
+        "label": "Ж-1",
+        "precise": 2000,
+        "source": "План існуючого використання території",
+        "type": "10102.0",
+        "co_guid": null
+      },
+      "geometry": {
+        "type": "MultiPolygon",
+        "coordinates": [
+          [
+            [
+              [30.51224, 50.44816],
+              [30.51368, 50.44812],
+              [30.51382, 50.44864],
+              [30.51354, 50.44908],
+              [30.51241, 50.44903],
+              [30.51218, 50.44858],
+              [30.51224, 50.44816]
+            ]
+          ]
+        ]
+      }
+    }
+  ]
+}
