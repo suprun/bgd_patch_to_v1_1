@@ -28,7 +28,7 @@ from qgis.PyQt.QtWidgets import (
     QProgressBar,
     QVBoxLayout,
 )
-from qgis.PyQt.QtCore import QItemSelectionModel, Qt, pyqtSignal
+from qgis.PyQt.QtCore import QItemSelectionModel, QTimer, Qt, pyqtSignal
 from qgis.PyQt.QtXml import QDomDocument
 from qgis.core import (
     QgsApplication,
@@ -298,6 +298,25 @@ def resolve_assets_dir(target_gpkg=None):
     return candidates[0]
 
 
+def connect_gpkg(gpkg_path):
+    return sqlite3.connect(gpkg_path, timeout=30.0)
+
+
+def expected_layer_field_names(table):
+    return ["fid"] + [col_name for col_name, _, _, _ in DATA_COLUMNS_SPEC[table]]
+
+
+def open_gpkg_layer(gpkg_path, table, name=None):
+    layer_options = QgsVectorLayer.LayerOptions()
+    layer_options.loadDefaultStyle = False
+    return QgsVectorLayer(
+        f"{gpkg_path}|layername={table}",
+        name or LAYER_ALIASES.get(table, table),
+        "ogr",
+        layer_options,
+    )
+
+
 def find_matching_gpkgs_in_project():
     project = QgsProject.instance()
     gpkg_paths = set()
@@ -312,7 +331,7 @@ def find_matching_gpkgs_in_project():
     valid_gpkgs = []
     for path in sorted(gpkg_paths):
         try:
-            conn = sqlite3.connect(path)
+            conn = connect_gpkg(path)
             cur = conn.cursor()
             cur.execute("SELECT name FROM sqlite_master WHERE type IN ('table', 'view')")
             tables = {row[0] for row in cur.fetchall()}
@@ -404,7 +423,7 @@ def drop_table_and_rtree(cur, tbl_name):
 
 def remove_gpkg_layer(gpkg_path, tbl_name):
     """Повністю видаляє тимчасовий шар і його метадані з GeoPackage."""
-    conn = sqlite3.connect(gpkg_path)
+    conn = connect_gpkg(gpkg_path)
     try:
         with conn:
             cur = conn.cursor()
@@ -464,7 +483,7 @@ def is_null_attr(val):
 
 def resolve_fallback_koatuu(gpkg_path):
     """Повертає резервний код КОАТУУ з метаданих проєкту або суміжних шарів GeoPackage."""
-    conn = sqlite3.connect(gpkg_path)
+    conn = connect_gpkg(gpkg_path)
     try:
         cur = conn.cursor()
         cur.execute(
@@ -512,7 +531,7 @@ def resolve_fallback_koatuu(gpkg_path):
 
 def should_migrate_existing_function_zones(gpkg_path):
     """Визначає, чи потрібно при повторному патчі зберегти наявний шар function_zones."""
-    conn = sqlite3.connect(gpkg_path)
+    conn = connect_gpkg(gpkg_path)
     try:
         cur = conn.cursor()
         cur.execute(
@@ -633,7 +652,7 @@ def patch_gpkg_tables_and_metadata(gpkg_path, progress_callback=None,
                                    preserve_existing_fz=False,
                                    fallback_koatuu=None,
                                    convert_to_multi=True):
-    conn = sqlite3.connect(gpkg_path)
+    conn = connect_gpkg(gpkg_path)
     try:
         cur = conn.cursor()
 
@@ -766,7 +785,7 @@ def patch_gpkg_tables_and_metadata(gpkg_path, progress_callback=None,
 
 def patch_clasiffiers_in_gpkg(gpkg_path):
     """Оновлює довідник _clasiffier до редакції ПКМУ № 1557 (формат «код - назва»)."""
-    conn = sqlite3.connect(gpkg_path)
+    conn = connect_gpkg(gpkg_path)
     try:
         with conn:
             cur = conn.cursor()
@@ -841,14 +860,12 @@ def rebind_value_relations_in_qml(qml_text, classifier_id, classifier_source,
         for field in root.findall(".//attributeEditorField"):
             if field.get("name") in indexes:
                 field.set("index", str(indexes[field.get("name")]))
-    if hasattr(ET, "indent"):
-        ET.indent(root, space="  ")
     return ET.tostring(root, encoding="unicode", xml_declaration=True)
 
 
 def clear_existing_layer_styles(gpkg_path, table_names):
     """Скидає старі типові стилі в layer_styles, щоб уникнути конфліктів при збереженні."""
-    conn = sqlite3.connect(gpkg_path)
+    conn = connect_gpkg(gpkg_path)
     try:
         cur = conn.cursor()
         cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='layer_styles'")
@@ -868,31 +885,39 @@ def clear_existing_layer_styles(gpkg_path, table_names):
         conn.close()
 
 
-def apply_and_save_qml_style(vlayer, style_name, bound_qml, save_to_db=True):
-    """Імпортує QML-стиль напряму через QDomDocument та зберігає його в layer_styles."""
+def apply_qml_style(vlayer, style_name, bound_qml):
+    """Імпортує QML-стиль напряму через QDomDocument без звернення до layer_styles."""
     doc = QDomDocument()
     ok_xml, err_msg, err_line, err_col = doc.setContent(bound_qml)
     if not ok_xml:
         raise RuntimeError(f"Помилка розбору QML для {style_name} (рядок {err_line}, ст. {err_col}): {err_msg}")
 
-    # importNamedStyle читає XML безпосередньо, не підтягуючи старий стиль із layer_styles через loadNamedStyle
+    # importNamedStyle читає XML безпосередньо та самостійно емітить styleChanged
     ok_imp, imp_err = vlayer.importNamedStyle(doc)
     if not ok_imp:
         raise RuntimeError(f"Не вдалося застосувати стиль для {style_name}: {imp_err}")
 
-    vlayer.emitStyleChanged()
     vlayer.triggerRepaint()
     if iface is not None and iface.layerTreeView() is not None:
         iface.layerTreeView().refreshLayerSymbology(vlayer.id())
 
+
+def save_layer_style_to_db(vlayer, style_name):
+    """Зберігає поточний стиль шару як типовий у таблиці layer_styles GeoPackage."""
+    desc = f"Стиль {style_name} (ПКМУ 1557)"
+    if hasattr(vlayer, "saveStyleToDatabaseV2"):
+        _, db_err = vlayer.saveStyleToDatabaseV2(style_name, desc, True, "")
+    else:
+        db_err = vlayer.saveStyleToDatabase(style_name, desc, True, "")
+    if db_err:
+        raise RuntimeError(f"Не вдалося зберегти стиль {style_name} у GeoPackage: {db_err}")
+
+
+def apply_and_save_qml_style(vlayer, style_name, bound_qml, save_to_db=True):
+    """Імпортує QML-стиль напряму через QDomDocument та зберігає його в layer_styles."""
+    apply_qml_style(vlayer, style_name, bound_qml)
     if save_to_db:
-        desc = f"Стиль {style_name} (ПКМУ 1557)"
-        if hasattr(vlayer, "saveStyleToDatabaseV2"):
-            _, db_err = vlayer.saveStyleToDatabaseV2(style_name, desc, True, "")
-        else:
-            db_err = vlayer.saveStyleToDatabase(style_name, desc, True, "")
-        if db_err:
-            raise RuntimeError(f"Не вдалося зберегти стиль {style_name} у GeoPackage: {db_err}")
+        save_layer_style_to_db(vlayer, style_name)
 
 
 # ---------------------------------------------------------------------------
@@ -925,76 +950,135 @@ def move_layer_next_to(project, layer, anchor, after=True):
     node.parent().removeChildNode(node)
 
 
-def update_project_layers(project, gpkg_path, qml_styles, old_styles,
-                          create_backups=False):
-    """Перепідключає шари, зберігаючи їхні ID та місце в дереві."""
-    loaded = {}
+def build_project_update_steps(project, gpkg_path, qml_styles, old_styles,
+                               create_backups=False, prebound_qml=None,
+                               prebound_classifier=None):
+    """Формує послідовність коротких неблокуючих кроків оновлення шарів і стилів проєкту."""
     target_tables = set(LAYER_ALIASES) | {"_clasiffier"}
     if create_backups:
         target_tables |= {"function_zoning_in_old", "function_zoning_pr_old"}
+
+    existing_layers = []
+    existing_tables = set()
     for layer in list(project.mapLayers().values()):
         table = layer_table_in_gpkg(layer, gpkg_path)
-        if table not in target_tables:
-            continue
-        layer.setDataSource(
-            f"{gpkg_path}|layername={table}", layer.name(), "ogr",
-        )
-        layer.reload()
-        if not layer.isValid():
-            raise RuntimeError(f"Не вдалося перепідключити шар {table}")
-        loaded.setdefault(table, []).append(layer)
+        if table in target_tables:
+            existing_layers.append((table, layer))
+            existing_tables.add(table)
 
+    state = {"loaded": {}, "affected": []}
+    steps = []
     root = project.layerTreeRoot()
-    for table in sorted(target_tables):
-        if table in loaded:
-            continue
-        layer = QgsVectorLayer(
-            f"{gpkg_path}|layername={table}",
-            LAYER_ALIASES.get(table, table), "ogr",
-        )
-        if not layer.isValid():
-            raise RuntimeError(f"Не вдалося відкрити шар {table}")
-        project.addMapLayer(layer, False)
-        root.addLayer(layer)
+
+    for table, layer in existing_layers:
         if table == "_clasiffier":
-            root.findLayer(layer.id()).setItemVisibilityChecked(False)
-        loaded[table] = [layer]
+            def reload_classifier(layer=layer, table=table):
+                provider = layer.dataProvider()
+                if provider is not None:
+                    provider.reloadData()
+                layer.reload()
+                if not layer.isValid():
+                    layer.setDataSource(
+                        f"{gpkg_path}|layername={table}", layer.name(), "ogr",
+                    )
+                if not layer.isValid():
+                    raise RuntimeError(f"Не вдалося перепідключити шар {table}")
+                state["loaded"].setdefault(table, []).append(layer)
 
-    classifier = loaded["_clasiffier"][0]
-    clear_existing_layer_styles(gpkg_path, list(LAYER_ALIASES))
-    affected = []
+            steps.append(("Оновлення довідника _clasiffier у проєкті…", reload_classifier))
+        else:
+            def reconnect_layer(layer=layer, table=table):
+                layer.setDataSource(
+                    f"{gpkg_path}|layername={table}", layer.name(), "ogr",
+                )
+                if not layer.isValid():
+                    raise RuntimeError(f"Не вдалося перепідключити шар {table}")
+                state["loaded"].setdefault(table, []).append(layer)
+
+            steps.append((f"Перепідключення шару «{layer.name()}»…", reconnect_layer))
+
+    for table in sorted(target_tables - existing_tables):
+        display_name = LAYER_ALIASES.get(table, table)
+
+        def add_missing_layer(table=table):
+            layer = open_gpkg_layer(gpkg_path, table)
+            if not layer.isValid():
+                raise RuntimeError(f"Не вдалося відкрити шар {table}")
+            project.addMapLayer(layer, False)
+            root.addLayer(layer)
+            if table == "_clasiffier":
+                node = root.findLayer(layer.id())
+                if node is not None:
+                    node.setItemVisibilityChecked(False)
+            state["loaded"][table] = [layer]
+
+        steps.append((f"Додавання шару «{display_name}» у проєкт…", add_missing_layer))
+
     for table, alias in LAYER_ALIASES.items():
-        for index, layer in enumerate(loaded[table]):
-            layer.setName(alias)
-            bound_qml = rebind_value_relations_in_qml(
-                qml_styles[table], classifier.id(), classifier.source(),
-                layer.fields().names(),
-            )
-            apply_and_save_qml_style(
-                layer, table, bound_qml, save_to_db=(index == 0),
-            )
-            affected.append(layer)
+        def apply_style_step(table=table, alias=alias):
+            classifier = state["loaded"]["_clasiffier"][0]
+            classifier_info = (classifier.id(), classifier.source())
+            expected_fields = expected_layer_field_names(table)
+            for layer in state["loaded"][table]:
+                layer.setName(alias)
+                if (
+                    prebound_qml is not None
+                    and table in prebound_qml
+                    and prebound_classifier == classifier_info
+                    and list(layer.fields().names()) == expected_fields
+                ):
+                    bound_qml = prebound_qml[table]
+                else:
+                    bound_qml = rebind_value_relations_in_qml(
+                        qml_styles[table], classifier.id(), classifier.source(),
+                        layer.fields().names(),
+                    )
+                apply_qml_style(layer, table, bound_qml)
+                state["affected"].append(layer)
 
-    if create_backups:
-        for table in ("function_zoning_in", "function_zoning_pr"):
-            anchor = loaded[table][0]
-            previous = anchor
-            for layer in loaded[table + "_old"]:
-                layer.setName(LAYER_ALIASES[table] + " (old)")
-                if table in old_styles:
-                    old_styles[table].writeToLayer(layer)
-                move_layer_next_to(project, layer, previous)
-                previous = layer
-                affected.append(layer)
-        previous = loaded["function_zoning_pr_old"][-1]
-    else:
-        previous = loaded["function_zoning_pr"][-1]
+        def save_style_step(table=table):
+            save_layer_style_to_db(state["loaded"][table][0], table)
 
-    for layer in loaded["function_zones"]:
-        move_layer_next_to(project, layer, previous)
-        previous = layer
-    project.setDirty(True)
-    return affected
+        steps.append((f"Застосування стилю для «{alias}»…", apply_style_step))
+        steps.append((f"Збереження стилю «{alias}» у GeoPackage…", save_style_step))
+
+    def finalize_project_step():
+        loaded = state["loaded"]
+        if create_backups:
+            for table in ("function_zoning_in", "function_zoning_pr"):
+                anchor = loaded[table][0]
+                previous = anchor
+                for layer in loaded[table + "_old"]:
+                    layer.setName(LAYER_ALIASES[table] + " (old)")
+                    if table in old_styles:
+                        old_styles[table].writeToLayer(layer)
+                    move_layer_next_to(project, layer, previous)
+                    previous = layer
+                    state["affected"].append(layer)
+            previous = loaded["function_zoning_pr_old"][-1]
+        else:
+            previous = loaded["function_zoning_pr"][-1]
+
+        for layer in loaded["function_zones"]:
+            move_layer_next_to(project, layer, previous)
+            previous = layer
+        project.setDirty(True)
+
+    steps.append(("Упорядкування шарів у дереві проєкту…", finalize_project_step))
+    return steps, state
+
+
+def update_project_layers(project, gpkg_path, qml_styles, old_styles,
+                          create_backups=False):
+    """Перепідключає шари, зберігаючи їхні ID та місце в дереві."""
+    clear_existing_layer_styles(gpkg_path, list(LAYER_ALIASES))
+    steps, state = build_project_update_steps(
+        project, gpkg_path, qml_styles, old_styles,
+        create_backups=create_backups,
+    )
+    for _, step_fn in steps:
+        step_fn()
+    return state["affected"]
 
 
 def select_result_layers(layers):
@@ -1036,20 +1120,37 @@ def select_result_layers(layers):
 class GpkgPatchTask(QgsTask):
     stage_changed = pyqtSignal(str)
 
-    def __init__(self, gpkg_path, on_finished, create_backups=False,
-                 convert_to_multi=True):
+    def __init__(self, gpkg_path, style_paths, on_finished, create_backups=False,
+                 convert_to_multi=True, classifier_info=None):
         flags = QgsTask.Flags() if hasattr(QgsTask, "Flags") else QgsTask.Flag(0)
         super().__init__("Оновлення функціонального зонування БГД", flags)
         self.gpkg_path = gpkg_path
+        self.style_paths = style_paths
         self.create_backups = create_backups
         self.convert_to_multi = convert_to_multi
+        self.classifier_info = classifier_info
         self.on_finished = on_finished
+        self.qml_styles = {}
+        self.bound_qml_styles = {}
         self.error = ""
 
     def run(self):
         backup_suffix = "_old" if self.create_backups else "__patch_tmp"
         preserve_fz = False
         try:
+            self.stage_changed.emit("Перевірка файлів стилів QML…")
+            for table, style_path in self.style_paths.items():
+                qml = Path(style_path).read_text(encoding="utf-8")
+                if self.classifier_info is not None:
+                    classifier_id, classifier_source = self.classifier_info
+                    self.bound_qml_styles[table] = rebind_value_relations_in_qml(
+                        qml, classifier_id, classifier_source,
+                        expected_layer_field_names(table),
+                    )
+                else:
+                    ET.fromstring(qml)
+                self.qml_styles[table] = qml
+
             preserve_fz = should_migrate_existing_function_zones(self.gpkg_path)
             fallback_koatuu = resolve_fallback_koatuu(self.gpkg_path)
             self.stage_changed.emit(
@@ -1085,6 +1186,7 @@ class GpkgPatchTask(QgsTask):
                     remove_gpkg_layer(self.gpkg_path, table + backup_suffix)
             self.stage_changed.emit("Оновлення довідника _clasiffier…")
             patch_clasiffiers_in_gpkg(self.gpkg_path)
+            clear_existing_layer_styles(self.gpkg_path, list(LAYER_ALIASES))
             self.setProgress(100)
             return True
         except Exception as error:
@@ -1104,21 +1206,24 @@ class GpkgPatchDialog(QDialog):
         self.running = False
         self.create_backups = False
         self.convert_to_multi = True
+        self._ui_steps = []
+        self._ui_state = None
+        self._ui_step_index = 0
 
         layout = QVBoxLayout(self)
         description = QLabel(
-            "Скрипт оновлює функціональне зонування БГД з v1.0 до перехідної v1.1 "
+            "Патч оновлює функціональне зонування БГД з v1.0 до перехідної v1.1 "
             "за п. 2 наказу Мінрозвитку № 1776 (ПКМУ № 1557):\n"
-            "• оновлює структуру шарів (koatuu, тематичні поля; за вибором — MultiPolygon) і переносить об’єкти;\n"
+            "• оновлює структуру шарів і переносить об’єкти;\n"
             "• створює шар «Функціональні зони» та переносить до нього об’єкти з проєктного шару;\n"
             "• оновлює довідник _clasiffier, форми та стилі;\n"
-            "• за вибором створює копії старих шарів (_old — не вмикати, якщо .gpkg подається у валідатор напряму)."
+            "• за вибором створює копії старих шарів;\n"
+            "• за вибором застосовує тип MultiPolygon до нових шарів;\n"
         )
         description.setWordWrap(True)
         layout.addWidget(description)
         warning = QLabel(
-            "<b>Увага!</b> Перед запуском рекомендуємо скопіювати "
-            "базу GeoPackage і проєкт QGIS. Скрипт змінює обрану БГД; "
+            "<b>Увага!</b> Скрипт змінює обрану БГД: \nПеред запуском рекомендуємо скопіювати базу GeoPackage і проєкт QGIS."
         )
         warning.setWordWrap(True)
         layout.addWidget(warning)
@@ -1131,13 +1236,13 @@ class GpkgPatchDialog(QDialog):
         layout.addWidget(self.combo)
 
         self.chk_multipolygon = QCheckBox(
-            "Перетворити геометрію шарів на MultiPolygon / MultiPolygonZ"
+            "Перетворити геометрію шарів функціональних зон на MultiPolygon/MultiPolygonZ (необов’язково)"
         )
         self.chk_multipolygon.setChecked(False)
         layout.addWidget(self.chk_multipolygon)
 
         self.chk_backups = QCheckBox(
-            "Створити копії старих шарів із та додати їх у проєкт"
+            "Створити копії старих шарів в БГД та додати їх у поточнийпроєкт"
         )
         self.chk_backups.setChecked(False)
         layout.addWidget(self.chk_backups)
@@ -1203,12 +1308,19 @@ class GpkgPatchDialog(QDialog):
                         "Збережіть або скасуйте зміни перед запуском."
                     )
             assets_dir = resolve_assets_dir(target_gpkg)
-            self.qml_styles = {}
+            style_paths = {}
             for table in LAYER_ALIASES:
                 style_path = assets_dir / f"{table}.qml"
-                qml = style_path.read_text(encoding="utf-8")
-                ET.fromstring(qml)
-                self.qml_styles[table] = qml
+                if not style_path.is_file():
+                    raise FileNotFoundError(f"Не знайдено файл стилю: {style_path}")
+                style_paths[table] = style_path
+
+            classifier_info = None
+            for layer in project.mapLayers().values():
+                if layer_table_in_gpkg(layer, target_gpkg) == "_clasiffier":
+                    classifier_info = (layer.id(), layer.source())
+                    break
+
             self.old_styles = {}
             if self.create_backups:
                 for layer in project.mapLayers().values():
@@ -1231,9 +1343,10 @@ class GpkgPatchDialog(QDialog):
         self.status.setText("Підготовка фонової задачі…")
         try:
             self.task = GpkgPatchTask(
-                target_gpkg, self.patch_finished,
+                target_gpkg, style_paths, self.patch_finished,
                 create_backups=self.create_backups,
                 convert_to_multi=self.convert_to_multi,
+                classifier_info=classifier_info,
             )
             self.task.stage_changed.connect(self.status.setText)
             QgsApplication.taskManager().addTask(self.task)
@@ -1243,29 +1356,70 @@ class GpkgPatchDialog(QDialog):
             QMessageBox.critical(self, "Не вдалося почати оновлення", str(error))
 
     def patch_finished(self, success, error):
-        affected = []
+        task = self.task
+        self.task = None
+        if not success:
+            target_tables = set(LAYER_ALIASES) | {
+                "_clasiffier",
+                "function_zoning_in_old",
+                "function_zoning_pr_old",
+            }
+            # Providers may still cache the schema preceding a failed task.
+            for layer in self.project.mapLayers().values():
+                if layer_table_in_gpkg(layer, self.target_gpkg) in target_tables:
+                    layer.reload()
+            self._finish_ui_update(False, error or "Фонове оновлення не завершено.")
+            return
+
         try:
-            if not success:
-                # Providers may still cache the schema preceding a failed task.
-                for layer in self.project.mapLayers().values():
-                    if layer_table_in_gpkg(layer, self.target_gpkg) is not None:
-                        layer.reload()
-                raise RuntimeError(error or "Фонове оновлення не завершено.")
-            self.status.setText("Оновлення шарів і стилів у проєкті…")
-            affected = update_project_layers(
-                self.project, self.target_gpkg,
-                self.qml_styles, self.old_styles,
+            self._ui_steps, self._ui_state = build_project_update_steps(
+                self.project,
+                self.target_gpkg,
+                task.qml_styles,
+                self.old_styles,
                 create_backups=self.create_backups,
+                prebound_qml=task.bound_qml_styles,
+                prebound_classifier=task.classifier_info,
             )
+            self._ui_step_index = 0
         except Exception as exception:
-            success = False
-            error = str(exception)
-        finally:
-            self.canvas.freeze(self.was_frozen)
-            if not self.was_frozen:
-                self.canvas.refresh()
-            self.set_busy(False)
-            self.task = None
+            self._finish_ui_update(False, str(exception))
+            return
+
+        if not self._ui_steps:
+            self._finish_ui_update(True, "")
+            return
+
+        self.status.setText(self._ui_steps[0][0])
+        QTimer.singleShot(0, self._run_next_ui_step)
+
+    def _run_next_ui_step(self):
+        if self._ui_step_index >= len(self._ui_steps):
+            self._finish_ui_update(True, "")
+            return
+
+        step_fn = self._ui_steps[self._ui_step_index][1]
+        self._ui_step_index += 1
+        try:
+            step_fn()
+        except Exception as exception:
+            self._finish_ui_update(False, str(exception))
+            return
+
+        if self._ui_step_index < len(self._ui_steps):
+            self.status.setText(self._ui_steps[self._ui_step_index][0])
+        QTimer.singleShot(0, self._run_next_ui_step)
+
+    def _finish_ui_update(self, success, error):
+        affected = self._ui_state["affected"] if (success and self._ui_state) else []
+        self._ui_steps = []
+        self._ui_state = None
+        self._ui_step_index = 0
+
+        self.canvas.freeze(self.was_frozen)
+        if not self.was_frozen:
+            self.canvas.refresh()
+        self.set_busy(False)
 
         if not success:
             QMessageBox.critical(self, "Помилка під час оновлення", error)
