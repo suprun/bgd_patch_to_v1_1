@@ -6,6 +6,9 @@
 
 Патчер можна використовувати як для порожнього шаблону БГД, так і для проєкту, де шари функціонального зонування вже заповнені об’єктами — тоді він автоматично перенесе їх зі старих шарів в оновлені (та створить і заповнить новий шар **«Функціональні зони»**).
 
+> [!TIP]
+> **Для роботи потрібен лише один архів — [`gdb-new-patch.zip`](https://github.com/suprun/bgd_patch_to_v1_1/raw/master/gdb-new-patch.zip)** ([переглянути файл у репозиторії](gdb-new-patch.zip)). Він містить готовий комплект (`patch.py` та три файли стилів `.qml`) — достатньо завантажити й розпакувати його в окрему папку.
+
 ---
 
 ## Зміст
@@ -77,7 +80,7 @@
 
 ### 1. Підготовка
 1. Зробіть резервну копію файлу бази `.gpkg` та проєкту QGIS (`.qgs` / `.qgz`).
-2. Якщо ви завантажили патчер архівом `gdb-new-patch.zip`, **розпакуйте його в окрему папку** (або переконайтеся, що в одній папці лежать [`patch.py`](patch.py) та три файли стилів: [`function_zoning_in.qml`](function_zoning_in.qml), [`function_zoning_pr.qml`](function_zoning_pr.qml), [`function_zones.qml`](function_zones.qml)).
+2. Завантажте готовий архів [**`gdb-new-patch.zip`**](https://github.com/suprun/bgd_patch_to_v1_1/raw/master/gdb-new-patch.zip) та **розпакуйте його в окрему папку** (якщо клонуєте репозиторій вручну, покладіть в одну папку [`patch.py`](patch.py) і три файли `.qml` із каталогу [`styles/`](styles/): [`styles/function_zoning_in.qml`](styles/function_zoning_in.qml), [`styles/function_zoning_pr.qml`](styles/function_zoning_pr.qml), [`styles/function_zones.qml`](styles/function_zones.qml)).
 3. Відкрийте у QGIS проєкт із вашою базою `.gpkg` (зокрема з таблицями `_clasiffier`, `function_zoning_in`, `function_zoning_pr`) і переконайтеся, що на її шарах **вимкнено режим редагування**.
 
 ### 2. Запуск
@@ -122,7 +125,7 @@ exec(open(r"C:\path\to\patch.py", encoding="utf-8").read())
 
 ## Оновлена структура шарів (Версія 1.1)
 
-Докладний розбір усіх полів, доменів і правил перевірки наведено в окремій специфікації [`functional_zoning_v1_1.md`](functional_zoning_v1_1.md) (та [`functional_zoning_v1_1.docx`](functional_zoning_v1_1.docx)).
+Докладний розбір усіх полів, доменів і правил перевірки наведено в окремій специфікації [`functional_zoning_v1_1.md`](functional_zoning_v1_1.md).
 
 | Шар | Призначення | Атрибути |
 | --- | --- | --- |
@@ -149,20 +152,21 @@ exec(open(r"C:\path\to\patch.py", encoding="utf-8").read())
 
 ## Структура файлів репозиторію
 
-- [`gdb-new-patch.zip`](gdb-new-patch.zip) — готовий архів із комплектом патчера (`patch.py` та стилі `.qml`), який потрібно розпакувати в окрему папку перед запуском.
+- [**`gdb-new-patch.zip`**](https://github.com/suprun/bgd_patch_to_v1_1/raw/master/gdb-new-patch.zip) ([переглянути у репозиторії](gdb-new-patch.zip)) — **основний файл для завантаження**: готовий архів із комплектом патчера (`patch.py` і три стилі `.qml`), який потрібно розпакувати в окрему папку перед запуском.
 - [`patch.py`](patch.py) — основний скрипт патчера для запуску в QGIS.
-- [`function_zoning_in.qml`](function_zoning_in.qml) — стиль відображення та форма атрибутів для `function_zoning_in`.
-- [`function_zoning_pr.qml`](function_zoning_pr.qml) — стиль відображення та форма атрибутів для `function_zoning_pr`.
-- [`function_zones.qml`](function_zones.qml) — стиль відображення та форма атрибутів для `function_zones`.
-- [`functional_zoning_v1_1.md`](functional_zoning_v1_1.md) / [`functional_zoning_v1_1.docx`](functional_zoning_v1_1.docx) — детальна довідкова специфікація структури шарів функціонального зонування та вимог Валідатора БГД МБКД v1.7 (Версія 1.1).
+- [`styles/`](styles/) — каталог зі стилями відображення та формами атрибутів QGIS:
+  - [`styles/function_zoning_in.qml`](styles/function_zoning_in.qml) — стиль і форма для `function_zoning_in`;
+  - [`styles/function_zoning_pr.qml`](styles/function_zoning_pr.qml) — стиль і форма для `function_zoning_pr`;
+  - [`styles/function_zones.qml`](styles/function_zones.qml) — стиль і форма для `function_zones`.
+- [`samples/`](samples/) — демонстраційні зразки шарів функціонального зонування v1.1 (`function_zoning_in.geojson`, `function_zoning_pr.geojson`, `function_zones.geojson` та архів [`samples/function_zone_samples.zip`](samples/function_zone_samples.zip)).
+- [`functional_zoning_v1_1.md`](functional_zoning_v1_1.md) — детальна довідкова специфікація структури шарів функціонального зонування та вимог Валідатора БГД МБКД v1.7 (Версія 1.1).
+- [`zones.PNG`](zones.PNG) — візуальний перелік умовних знаків функціонального зонування за ПКМУ № 1557.
 - [`LICENSE`](LICENSE) — повний текст ліцензії GNU General Public License v3.0.
 - [`ATTRIBUTION.md`](ATTRIBUTION.md) — інформація про авторів, першоджерело та умови ліцензії `CC BY-SA 4.0` для стилів `.qml`.
-
-> **Примітка:** файл [`classifier_function_zone.csv`](classifier_function_zone.csv) є довідковим/історичним артефактом і не використовується скриптом `patch.py` під час виконання.
 
 ---
 
 ## Ліцензія
 
 - **Програмний код ([`patch.py`](patch.py)) та решта власних матеріалів репозиторію:** `Copyright (C) 2026 suprun`, розповсюджуються на умовах ліцензії **GNU General Public License v3.0** або пізнішої версії (`GPL-3.0-or-later`) — див. повний текст у файлі [`LICENSE`](LICENSE).
-- **Файли стилів QGIS ([`function_zoning_in.qml`](function_zoning_in.qml), [`function_zoning_pr.qml`](function_zoning_pr.qml), [`function_zones.qml`](function_zones.qml)):** розповсюджуються на умовах ліцензії **Creative Commons Attribution-ShareAlike 4.0 International (`CC BY-SA 4.0`)** як адаптація умовних знаків шаблону БГД МБД від **Julie's Data** та спільноти розробників. Повна атрибуція авторів, посилання на джерело та опис змін наведено у файлі [`ATTRIBUTION.md`](ATTRIBUTION.md).
+- **Файли стилів QGIS ([`styles/function_zoning_in.qml`](styles/function_zoning_in.qml), [`styles/function_zoning_pr.qml`](styles/function_zoning_pr.qml), [`styles/function_zones.qml`](styles/function_zones.qml)):** розповсюджуються на умовах ліцензії **Creative Commons Attribution-ShareAlike 4.0 International (`CC BY-SA 4.0`)** як адаптація умовних знаків шаблону БГД МБД від **Julie's Data** та спільноти розробників. Повна атрибуція авторів, посилання на джерело та опис змін наведено у файлі [`ATTRIBUTION.md`](ATTRIBUTION.md).
